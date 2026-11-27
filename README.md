@@ -55,13 +55,16 @@ Cette règle est définie dans le code du projet. Aucune justification métier o
 
 ## Architecture et lancement local
 
-Le projet utilise HTML, CSS et JavaScript natif. Il ne nécessite ni dépendances à installer, ni compilation, ni serveur applicatif, ni base de données. Les recherches sont effectuées directement depuis le navigateur vers l’ANFR, sans clé API configurée dans le projet.
+Le projet utilise HTML, CSS et JavaScript natif (modules ES). Il ne nécessite ni dépendances à installer pour l’utiliser, ni compilation, ni serveur applicatif, ni base de données. Un serveur HTTP statique est nécessaire pour charger les modules ; l’ouverture directe du fichier en `file://` n’est pas prise en charge. Les recherches sont effectuées directement depuis le navigateur vers l’ANFR, sans clé API configurée dans le projet.
 
 | Fichier | Rôle |
 | --- | --- |
-| `Cartographie des antennes mobiles.html` | Page principale, formulaire, styles intégrés et logique JavaScript |
-| `style.css` | Feuille de styles présente dans le dépôt, mais non référencée par la page actuelle |
-| `logos_operateurs/` | Logos locaux ; la page actuelle charge les logos depuis le dépôt GitHub via jsDelivr |
+| `Cartographie des antennes mobiles.html` | Structure de la page, formulaire, aide et zones de résultats |
+| `app.js` | Événements, états de chargement, annulation et affichage des résultats |
+| `core.mjs` | Configuration des opérateurs, validation, appels API, pagination et calcul du périmètre |
+| `style.css` | Feuille de styles commune, chargée par la page |
+| `logos_operateurs/` | Logos chargés localement, sans dépendance à un CDN |
+| `tests/` | Tests de logique et scénarios navigateur avec réponses ANFR simulées |
 | `LICENSE` | Licence du code |
 
 Pour servir le projet localement avec Python 3, depuis le dossier du projet :
@@ -70,7 +73,7 @@ Pour servir le projet localement avec Python 3, depuis le dossier du projet :
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Ouvrir ensuite [la page locale](http://localhost:8000/Cartographie%20des%20antennes%20mobiles.html). La géolocalisation dépend de sa disponibilité dans le navigateur, de l’autorisation de l’utilisateur et d’un contexte sécurisé, tel que HTTPS ou localhost. Une connexion Internet reste nécessaire pour les données, les cartes et les logos externes.
+Ouvrir ensuite [la page locale](http://localhost:8000/Cartographie%20des%20antennes%20mobiles.html). Si le port 8000 est occupé, choisir un autre port dans la commande et dans l’URL. La géolocalisation dépend de sa disponibilité dans le navigateur, de l’autorisation de l’utilisateur et d’un contexte sécurisé, tel que HTTPS ou localhost. Une connexion Internet reste nécessaire pour les données et les cartes ANFR.
 
 ## API ANFR utilisée
 
@@ -80,13 +83,17 @@ Ouvrir ensuite [la page locale](http://localhost:8000/Cartographie%20des%20anten
 
 Références : [documentation de l’API spécifique](https://data.anfr.fr/node/6), [présentation des API ANFR](https://data.anfr.fr/node/2) et [description du jeu de données](https://data.anfr.fr/visualisation/information/?id=observatoire_2g_3g_4g).
 
-## Limites connues
+## Fiabilité et limites
 
-- **Résultats potentiellement incomplets** : le code demande `rows=1000` par opérateur, toutes générations confondues, sans pagination ni vérification du nombre total de résultats (`nhits`). Si la recherche dépasse cette limite, le nombre de supports peut être sous-estimé et modifier le périmètre proposé. Il s’agit d’une limite de la requête actuelle, pas d’un plafond de 1 000 antennes par génération.
-- **Chargement progressif** : les opérateurs sont interrogés successivement et le périmètre est recalculé après chaque résultat. Il peut évoluer jusqu’à la fin du chargement.
-- **Recherches concurrentes** : une nouvelle soumission n’annule pas les requêtes précédentes. Des résultats de recherches différentes peuvent se mélanger.
-- **Gestion des erreurs** : certaines erreurs sont absorbées avant d’atteindre la boucle qui devrait arrêter les appels suivants. Le code ne configure pas de délai d’expiration des requêtes `fetch` et ne contrôle pas le statut applicatif du JSON au-delà du statut HTTP.
-- **Date de mise à jour** : la recherche du jeu de données se fait dans une page du catalogue demandant 12 entrées. Une évolution du catalogue ou des métadonnées peut rendre la date indisponible.
+- **Comptage paginé** : chaque opérateur est interrogé par pages de 1 000 enregistrements, toutes générations confondues. Les identifiants de supports sont dédupliqués entre les pages. Le nombre total de résultats (`nhits`), la structure des réponses et le statut applicatif sont contrôlés.
+- **Limite de consultation** : au-delà de 10 000 enregistrements pour un opérateur, l’application signale un résultat incomplet au lieu de produire un comptage partiel. Aucun périmètre n’est alors affiché. Le projet n’implémente pas le téléchargement intégral du jeu de données.
+- **Chargement concurrent limité** : deux requêtes au maximum sont actives pour une recherche. Les résultats et le périmètre sont affichés après réception des comptages complets des quatre opérateurs.
+- **Recherches successives** : une nouvelle recherche annule la précédente et les réponses devenues obsolètes sont ignorées.
+- **Gestion des erreurs** : chaque requête dispose d’un délai d’expiration de 20 secondes, incluant la lecture du JSON. Une erreur interrompt la recherche et annule les appels restants. Une erreur API n’est pas assimilée à zéro support.
+- **Données modifiées pendant la recherche** : un changement de `nhits` entre deux pages entraîne une erreur invitant à relancer le comptage. Le service ne fournit pas de garantie de photographie immuable des données pendant la pagination.
+- **Date de mise à jour** : le catalogue est parcouru par pages jusqu’au jeu de données recherché, avec une limite de 10 000 entrées consultées. Une absence de date exploitable est signalée. Les dates sans fuseau explicite sont interprétées comme UTC, comme dans la version précédente.
+
+Les URL encodent les noms des opérateurs et les statuts, mais conservent les virgules littérales dans `geofilter.distance` : les appels vérifiés sur le service ANFR ne traitaient pas correctement les virgules encodées en `%2C`.
 
 ### Accès depuis le navigateur et CORS
 
@@ -95,6 +102,24 @@ Les URL de l’API utilisées par le projet sont en **HTTPS**. Cela ne suffit pa
 Si ces en-têtes sont absents, le navigateur peut bloquer l’accès aux réponses, même lorsqu’un appel effectué hors navigateur reçoit un statut HTTP 200. Le projet ne fournit pas de proxy pour résoudre cette contrainte. Un serveur local ne la supprime pas non plus.
 
 L’interface suggère actuellement une extension de navigateur de type « CORS Unblock ». Ce contournement dépend de l’environnement de l’utilisateur et ne constitue pas une correction de la configuration CORS du serveur ANFR.
+
+## Vérifications
+
+Les tests de logique utilisent le lanceur intégré de Node.js (version 20 ou ultérieure) et ne nécessitent aucun paquet supplémentaire :
+
+```bash
+node --test tests/core.test.mjs
+```
+
+Les tests navigateur nécessitent Python 3, le paquet Python `playwright` et Google Chrome. Lancer le serveur statique, puis, dans un autre terminal :
+
+```bash
+python3 tests/browser_smoke.py
+```
+
+Par défaut, le script utilise `http://127.0.0.1:8000` et `/usr/bin/google-chrome`. Les variables `APP_URL` et `CHROME_PATH` permettent de modifier ces valeurs. Il couvre les recherches successives, la pagination, les erreurs, les délais d’expiration, les résultats vides, les opérateurs, la géolocalisation, le clavier et l’affichage à différentes largeurs avec texte agrandi.
+
+Les réponses ANFR sont simulées dans ces tests pour reproduire les cas limites. Ces vérifications ne prouvent pas l’accès CORS au service réel depuis le navigateur.
 
 ## Licence et sources
 
